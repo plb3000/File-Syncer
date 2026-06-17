@@ -3,20 +3,20 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>VidSync</title>
-    <link rel="stylesheet" href="/static/style.css">
+    <title>File Syncer</title>
+    <link rel="stylesheet" href="/static/style.css?v=universal">
   </head>
   <body>
     <header class="topbar">
       <div class="brand">
-        <h1>VidSync</h1>
-        <p id="subtitle">Backup-Abdeckung der internen Quelle</p>
+        <h1>File Syncer</h1>
+        <p id="subtitle">Universelles Backup von Quelle zu Ziel</p>
       </div>
       <div class="toolbar">
         <select id="scanDrive" aria-label="Scan-Ziel">
-          <option value="both">Beide Laufwerke</option>
-          <option value="intern">Nur intern</option>
-          <option value="portabel">Nur portabel</option>
+          <option value="both">Quelle und Ziel</option>
+          <option value="intern">Nur Quelle</option>
+          <option value="portabel">Nur Ziel</option>
         </select>
         <button id="scanFast" type="button">Schnell-Scan</button>
         <button id="scanHash" type="button">Hash-Scan</button>
@@ -27,12 +27,12 @@
     <main>
       <section class="overview" aria-label="Übersicht">
         <article class="tile">
-          <span>Intern</span>
+          <span>Quelle</span>
           <strong id="internFiles">0</strong>
           <small id="internRoot">-</small>
         </article>
         <article class="tile">
-          <span>Backup</span>
+          <span>Ziel</span>
           <strong id="portabelFiles">0</strong>
           <small id="portabelRoot">-</small>
         </article>
@@ -69,21 +69,43 @@
         </div>
       </section>
 
-      <section class="settings-panel" aria-label="Laufwerke">
+      <section class="settings-panel" aria-label="Ordner und Filter">
         <label>
-          <span>Interne Quelle</span>
+          <span>Quelle</span>
           <input id="internRootInput" type="text" list="driveOptions" autocomplete="off">
         </label>
+        <button id="browseSource" type="button" class="secondary">Durchsuchen</button>
         <label>
-          <span>Externes Backup</span>
+          <span>Backup-Ziel</span>
           <input id="portabelRootInput" type="text" list="driveOptions" autocomplete="off">
         </label>
+        <button id="browseTarget" type="button" class="secondary">Durchsuchen</button>
         <label>
           <span>Ignorierte Ordner</span>
           <input id="excludeDirsInput" type="text" autocomplete="off">
         </label>
+        <label>
+          <span>Dateitypen</span>
+          <input id="fileExtensionsInput" type="text" autocomplete="off" placeholder="leer = alle">
+        </label>
         <button id="saveSettings" type="button" class="secondary">Speichern</button>
         <datalist id="driveOptions"></datalist>
+      </section>
+      <div id="settingsWarnings" class="warning-strip" hidden></div>
+
+      <section class="browser-panel" id="browserPanel" hidden aria-label="Ordner auswählen">
+        <div class="browser-head">
+          <div>
+            <strong id="browserTitle">Ordner auswählen</strong>
+            <small id="browserPath">-</small>
+          </div>
+          <div class="browser-actions">
+            <button id="browserUse" type="button">Übernehmen</button>
+            <button id="browserClose" type="button" class="secondary">Schließen</button>
+          </div>
+        </div>
+        <div id="browserRoots" class="root-list"></div>
+        <div id="browserDirs" class="dir-list"></div>
       </section>
 
       <section class="task-strip" id="taskStrip" hidden>
@@ -122,8 +144,8 @@
                 <option value="category">Kategorie</option>
                 <option value="name">Name</option>
                 <option value="size">Größe</option>
-                <option value="intern">Intern-Pfad</option>
-                <option value="portabel">Portabel-Pfad</option>
+                <option value="intern">Quelle-Pfad</option>
+                <option value="portabel">Ziel-Pfad</option>
                 <option value="action">Aktion</option>
               </select>
               <button id="sortDirection" type="button" class="icon-button" aria-label="Sortierrichtung">↑</button>
@@ -141,8 +163,8 @@
                   <th>Kategorie</th>
                   <th>Name</th>
                   <th>Größe</th>
-                  <th>Intern</th>
-                  <th>Portabel</th>
+                  <th>Quelle</th>
+                  <th>Ziel</th>
                   <th>Aktion</th>
                 </tr>
               </thead>
@@ -161,7 +183,7 @@
           </div>
           <div class="plan-stats">
             <div>
-              <span>Intern → Backup</span>
+              <span>Quelle → Ziel</span>
               <strong id="planToPortabel">0</strong>
             </div>
             <div>
@@ -181,6 +203,6 @@
       </section>
     </main>
 
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v=universal"></script>
   </body>
 </html>

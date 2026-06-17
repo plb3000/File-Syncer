@@ -1,9 +1,9 @@
 drives:
   intern:
-    root: "X:/MEDIA Paul"      # interne Quelle
+    root: "X:/MEDIA Paul"      # Quelle: beliebige Festplatte oder beliebiger Ordner
   portabel:
-    root: "D:/"                # externes Backup-Ziel
-video_extensions: [".mp4", ".mov", ".mkv", ".avi", ".m4v", ".wmv", ".mts", ".m2ts"]
+    root: "D:/"                # Backup-Ziel: beliebige Festplatte oder beliebiger Ordner
+file_extensions: []            # leer = alle Dateien; Beispiel: [".mp4", ".jpg", ".pdf"]
 exclude_dirs: ["model"]
 options:
   use_mtime_in_match: true

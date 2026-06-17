@@ -13,16 +13,7 @@ except ImportError as exc:  # pragma: no cover - exercised by runtime setup
 
 
 DRIVE_NAMES = ("intern", "portabel")
-DEFAULT_EXTENSIONS = (
-    ".mp4",
-    ".mov",
-    ".mkv",
-    ".avi",
-    ".m4v",
-    ".wmv",
-    ".mts",
-    ".m2ts",
-)
+DEFAULT_EXTENSIONS: tuple[str, ...] = ()
 
 
 class ConfigError(ValueError):
@@ -51,7 +42,7 @@ class AppConfig:
     config_path: Path
     project_root: Path
     drives: dict[str, DriveConfig]
-    video_extensions: set[str]
+    file_extensions: set[str]
     exclude_dirs: set[str]
     options: OptionsConfig
     server: ServerConfig
@@ -82,7 +73,7 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
 
     project_root = config_path.parent
     drives = _load_drives(raw.get("drives"), project_root)
-    extensions = _load_extensions(raw.get("video_extensions"))
+    extensions = _load_extensions(raw.get("file_extensions", raw.get("video_extensions")))
     exclude_dirs = _load_exclude_dirs(raw.get("exclude_dirs"))
     options = _load_options(raw.get("options"))
     server = _load_server(raw.get("server"))
@@ -92,7 +83,7 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         config_path=config_path,
         project_root=project_root,
         drives=drives,
-        video_extensions=extensions,
+        file_extensions=extensions,
         exclude_dirs=exclude_dirs,
         options=options,
         server=server,
@@ -106,6 +97,7 @@ def save_config_values(
     intern_root: str | None = None,
     portabel_root: str | None = None,
     exclude_dirs: list[str] | None = None,
+    file_extensions: list[str] | None = None,
 ) -> None:
     config_path = Path(path).expanduser().resolve()
     with config_path.open("r", encoding="utf-8") as handle:
@@ -120,6 +112,9 @@ def save_config_values(
         drives.setdefault("portabel", {})["root"] = portabel_root
     if exclude_dirs is not None:
         raw["exclude_dirs"] = _normalize_exclude_dirs(exclude_dirs)
+    if file_extensions is not None:
+        raw["file_extensions"] = _normalize_extensions(file_extensions)
+        raw.pop("video_extensions", None)
 
     with config_path.open("w", encoding="utf-8") as handle:
         yaml.safe_dump(raw, handle, allow_unicode=True, sort_keys=False)
@@ -143,18 +138,25 @@ def _load_drives(value: Any, project_root: Path) -> dict[str, DriveConfig]:
 
 
 def _load_extensions(value: Any) -> set[str]:
-    extensions = value if isinstance(value, list) and value else DEFAULT_EXTENSIONS
+    if value is None:
+        extensions = DEFAULT_EXTENSIONS
+    elif isinstance(value, list):
+        extensions = value
+    else:
+        raise ConfigError("file_extensions muss eine Liste sein.")
+    return set(_normalize_extensions(list(extensions)))
+
+
+def _normalize_extensions(values: list[str]) -> list[str]:
     normalized = set()
-    for item in extensions:
+    for item in values:
         ext = str(item).strip().lower()
-        if not ext:
+        if not ext or ext == "*":
             continue
         if not ext.startswith("."):
             ext = f".{ext}"
         normalized.add(ext)
-    if not normalized:
-        raise ConfigError("video_extensions darf nicht leer sein.")
-    return normalized
+    return sorted(normalized)
 
 
 def _load_exclude_dirs(value: Any) -> set[str]:

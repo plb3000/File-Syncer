@@ -44,6 +44,7 @@ class SettingsRequest(BaseModel):
     intern_root: str | None = None
     portabel_root: str | None = None
     exclude_dirs: list[str] | None = None
+    file_extensions: list[str] | None = None
 
 
 @dataclass
@@ -169,10 +170,12 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             },
             "database": str(cfg.database_path),
             "running_tasks": tasks.running(),
+            "warnings": _root_warnings(cfg),
             "options": {
                 "use_mtime_in_match": cfg.options.use_mtime_in_match,
                 "allow_delete": cfg.options.allow_delete,
                 "exclude_dirs": sorted(cfg.exclude_dirs),
+                "file_extensions": sorted(cfg.file_extensions),
             },
         }
 
@@ -190,11 +193,16 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="Interne Quelle darf nicht leer sein.")
         if request.portabel_root is not None and not portabel_root:
             raise HTTPException(status_code=400, detail="Externes Backup darf nicht leer sein.")
+        if intern_root is not None or portabel_root is not None:
+            candidate_source = Path(intern_root or cfg.drive_root("intern")).expanduser()
+            candidate_target = Path(portabel_root or cfg.drive_root("portabel")).expanduser()
+            _raise_for_unsafe_roots(candidate_source, candidate_target)
         save_config_values(
             cfg.config_path,
             intern_root=intern_root,
             portabel_root=portabel_root,
             exclude_dirs=request.exclude_dirs,
+            file_extensions=request.file_extensions,
         )
         new_cfg = load_config(cfg.config_path)
         config_holder["cfg"] = new_cfg
@@ -209,6 +217,11 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             if root.exists():
                 drives.append({"root": str(root), "name": f"{letter}:"})
         return {"drives": drives}
+
+    @app.get("/browse")
+    def browse(path: str | None = Query(default=None)) -> dict[str, object]:
+        cfg = config_holder["cfg"]
+        return _browse_payload(path, cfg)
 
     @app.post("/scan")
     def start_scan(request: ScanRequest) -> dict[str, object]:
@@ -235,7 +248,7 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
                 result = scan_drive(
                     drive,
                     cfg.drive_root(drive),
-                    cfg.video_extensions,
+                    cfg.file_extensions,
                     catalog,
                     with_hash=request.with_hash,
                     exclude_dirs=cfg.exclude_dirs,
@@ -424,16 +437,80 @@ def _current_report(catalog: Catalog, cfg: AppConfig):
 def _settings_payload(cfg: AppConfig) -> dict[str, object]:
     return {
         "drives": {
-            "intern": {"root": str(cfg.drive_root("intern"))},
-            "portabel": {"root": str(cfg.drive_root("portabel"))},
+            "intern": {"root": str(cfg.drive_root("intern")), "label": "Quelle"},
+            "portabel": {"root": str(cfg.drive_root("portabel")), "label": "Backup-Ziel"},
         },
         "exclude_dirs": sorted(cfg.exclude_dirs),
+        "file_extensions": sorted(cfg.file_extensions),
+        "warnings": _root_warnings(cfg),
         "backup": {
             "source_drive": "intern",
             "target_drive": "portabel",
             "default_plan_categories": ["only_intern"],
         },
     }
+
+
+def _browse_payload(path: str | None, cfg: AppConfig) -> dict[str, object]:
+    if path:
+        requested = Path(path).expanduser()
+    else:
+        requested = cfg.drive_root("intern")
+    current = requested.resolve(strict=False)
+    if not current.exists() or not current.is_dir():
+        raise HTTPException(status_code=404, detail=f"Ordner nicht gefunden: {current}")
+
+    directories = []
+    try:
+        for child in current.iterdir():
+            try:
+                if child.is_dir():
+                    directories.append({"name": child.name, "path": str(child)})
+            except OSError:
+                continue
+    except OSError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    roots = []
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        root = Path(f"{letter}:/")
+        if root.exists():
+            roots.append(str(root))
+
+    parent = current.parent if current.parent != current else None
+    return {
+        "path": str(current),
+        "parent": str(parent) if parent else None,
+        "roots": roots,
+        "directories": sorted(directories, key=lambda item: item["name"].casefold()),
+    }
+
+
+def _root_warnings(cfg: AppConfig) -> list[str]:
+    source = cfg.drive_root("intern")
+    target = cfg.drive_root("portabel")
+    try:
+        _raise_for_unsafe_roots(source, target)
+    except HTTPException as exc:
+        return [str(exc.detail)]
+    return []
+
+
+def _raise_for_unsafe_roots(source: Path, target: Path) -> None:
+    source_resolved = source.resolve(strict=False)
+    target_resolved = target.resolve(strict=False)
+    if source_resolved == target_resolved:
+        raise HTTPException(status_code=400, detail="Quelle und Backup-Ziel dürfen nicht identisch sein.")
+    if source_resolved in target_resolved.parents:
+        raise HTTPException(
+            status_code=400,
+            detail="Backup-Ziel darf nicht innerhalb der Quelle liegen.",
+        )
+    if target_resolved in source_resolved.parents:
+        raise HTTPException(
+            status_code=400,
+            detail="Quelle darf nicht innerhalb des Backup-Ziels liegen.",
+        )
 
 
 def _filtered_report_data(

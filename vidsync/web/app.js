@@ -7,6 +7,8 @@ const state = {
   sortBy: "category",
   direction: "asc",
   activeTask: null,
+  browseTargetInput: null,
+  browsePath: null,
 };
 
 const labels = {
@@ -22,6 +24,12 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("scanHash").addEventListener("click", () => startScan(true));
   document.getElementById("refresh").addEventListener("click", refreshAll);
   document.getElementById("saveSettings").addEventListener("click", saveSettings);
+  document.getElementById("browseSource").addEventListener("click", () => openBrowser("internRootInput"));
+  document.getElementById("browseTarget").addEventListener("click", () => openBrowser("portabelRootInput"));
+  document.getElementById("browserUse").addEventListener("click", useBrowsedPath);
+  document.getElementById("browserClose").addEventListener("click", () => {
+    document.getElementById("browserPanel").hidden = true;
+  });
   document.getElementById("query").addEventListener("input", debounce(refreshReport, 180));
   document.getElementById("sortBy").addEventListener("change", (event) => {
     state.sortBy = event.target.value;
@@ -58,6 +66,7 @@ async function refreshStatus() {
   setText("portabelFiles", `${portabel.file_count || 0} Dateien`);
   setText("internRoot", `${intern.exists ? "verbunden" : "nicht erreichbar"}: ${intern.root}`);
   setText("portabelRoot", `${portabel.exists ? "verbunden" : "nicht erreichbar"}: ${portabel.root}`);
+  renderWarnings(state.status.warnings || []);
 }
 
 async function refreshSettings() {
@@ -65,6 +74,8 @@ async function refreshSettings() {
   document.getElementById("internRootInput").value = settings.drives.intern.root || "";
   document.getElementById("portabelRootInput").value = settings.drives.portabel.root || "";
   document.getElementById("excludeDirsInput").value = (settings.exclude_dirs || []).join(", ");
+  document.getElementById("fileExtensionsInput").value = (settings.file_extensions || []).join(", ");
+  renderWarnings(settings.warnings || []);
 }
 
 async function loadDriveOptions() {
@@ -86,9 +97,60 @@ async function saveSettings() {
       intern_root: document.getElementById("internRootInput").value.trim(),
       portabel_root: document.getElementById("portabelRootInput").value.trim(),
       exclude_dirs: excludeDirs,
+      file_extensions: splitList(document.getElementById("fileExtensionsInput").value),
     }),
   });
   await refreshAll();
+}
+
+function renderWarnings(warnings) {
+  const warningBox = document.getElementById("settingsWarnings");
+  if (!warnings.length) {
+    warningBox.hidden = true;
+    warningBox.textContent = "";
+    return;
+  }
+  warningBox.hidden = false;
+  warningBox.textContent = warnings.join(" ");
+}
+
+async function openBrowser(targetInputId) {
+  state.browseTargetInput = targetInputId;
+  const current = document.getElementById(targetInputId).value.trim();
+  await browsePath(current || undefined);
+  document.getElementById("browserPanel").hidden = false;
+}
+
+async function browsePath(path) {
+  const params = new URLSearchParams();
+  if (path) params.set("path", path);
+  const data = await fetchJson(`/browse?${params.toString()}`);
+  state.browsePath = data.path;
+  setText("browserPath", data.path);
+  setText(
+    "browserTitle",
+    state.browseTargetInput === "internRootInput" ? "Quelle auswählen" : "Backup-Ziel auswählen"
+  );
+  document.getElementById("browserRoots").innerHTML = (data.roots || [])
+    .map((root) => `<button type="button" class="secondary" data-path="${escapeHtml(root)}">${escapeHtml(root)}</button>`)
+    .join("");
+  const parentButton = data.parent
+    ? `<button type="button" class="secondary" data-path="${escapeHtml(data.parent)}">..</button>`
+    : "";
+  document.getElementById("browserDirs").innerHTML =
+    parentButton +
+    (data.directories || [])
+      .map((dir) => `<button type="button" class="secondary" data-path="${escapeHtml(dir.path)}">${escapeHtml(dir.name)}</button>`)
+      .join("");
+  for (const button of document.querySelectorAll("#browserRoots button, #browserDirs button")) {
+    button.addEventListener("click", () => browsePath(button.dataset.path));
+  }
+}
+
+function useBrowsedPath() {
+  if (!state.browseTargetInput || !state.browsePath) return;
+  document.getElementById(state.browseTargetInput).value = state.browsePath;
+  document.getElementById("browserPanel").hidden = true;
 }
 
 async function refreshOverview() {
@@ -133,7 +195,7 @@ function renderSummary(summary, copy) {
   setText("tabDuplicate", duplicates.count);
 
   const toPortabel = copy?.intern_to_portabel || { count: 0, bytes: 0 };
-  setText("copyToPortabel", `Intern → Backup: ${toPortabel.count} Dateien, ${formatBytes(toPortabel.bytes)}`);
+  setText("copyToPortabel", `Quelle → Ziel: ${toPortabel.count} Dateien, ${formatBytes(toPortabel.bytes)}`);
   setText("copyToIntern", `Extern extra: ${onlyPortabel.count} Dateien, ${formatBytes(onlyPortabel.bytes)}`);
 }
 
@@ -240,7 +302,7 @@ function renderPlan(plan) {
   const externalExtra = state.overview?.summary?.only_portabel || { count: 0 };
   setText("planToPortabel", toPortabel.length);
   setText("planToIntern", externalExtra.count);
-  setText("planSummary", `${plan.action_count} Dateien ins Backup, ${formatBytes(plan.total_bytes)}. Dry-Run.`);
+  setText("planSummary", `${plan.action_count} Dateien ins Ziel, ${formatBytes(plan.total_bytes)}. Dry-Run.`);
 
   const hasActions = plan.actions.length > 0;
   document.getElementById("selectAllActions").disabled = !hasActions;
@@ -389,6 +451,13 @@ function debounce(fn, delay) {
     window.clearTimeout(timer);
     timer = window.setTimeout(() => fn(...args), delay);
   };
+}
+
+function splitList(value) {
+  return value
+    .split(/[;,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 function sleep(ms) {

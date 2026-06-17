@@ -57,7 +57,7 @@ def scan_drive(
             dirnames[:] = [name for name in dirnames if name.casefold() not in excluded]
         for filename in filenames:
             path = Path(dirpath) / filename
-            if path.suffix.lower() not in extensions:
+            if extensions and path.suffix.lower() not in extensions:
                 continue
 
             try:

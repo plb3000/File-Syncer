@@ -176,7 +176,8 @@ main {
 
 .health-band,
 .task-strip,
-.settings-panel {
+.settings-panel,
+.browser-panel {
   margin-top: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -238,7 +239,7 @@ main {
 
 .settings-panel {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(180px, 1fr) minmax(150px, 240px) auto;
+  grid-template-columns: minmax(180px, 1fr) auto minmax(180px, 1fr) auto minmax(140px, 220px) minmax(140px, 220px) auto;
   gap: 10px;
   align-items: end;
 }
@@ -251,6 +252,54 @@ main {
 .settings-panel label span {
   color: var(--muted);
   font-size: 12px;
+}
+
+.browser-panel {
+  display: grid;
+  gap: 10px;
+}
+
+.warning-strip {
+  margin-top: 10px;
+  border: 1px solid #efca89;
+  border-radius: 8px;
+  background: var(--amber-2);
+  color: var(--amber);
+  padding: 10px 12px;
+}
+
+.browser-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.browser-head small {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.browser-actions,
+.root-list,
+.dir-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dir-list {
+  max-height: 220px;
+  overflow: auto;
+  align-content: flex-start;
+}
+
+.dir-list button,
+.root-list button {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .task-strip {

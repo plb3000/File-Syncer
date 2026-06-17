@@ -30,6 +30,23 @@ class ScannerTests(unittest.TestCase):
             self.assertEqual(result.files, 1)
             self.assertEqual([entry.relpath for entry in catalog.list_files("intern")], ["clip.mp4"])
 
+    def test_empty_extension_filter_scans_all_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "source"
+            root.mkdir()
+            (root / "clip.mp4").write_bytes(b"video")
+            (root / "notes.txt").write_text("notes", encoding="utf-8")
+            catalog = Catalog(base / "vidsync.sqlite3")
+
+            result = scan_drive("intern", root, set(), catalog)
+
+            self.assertEqual(result.files, 2)
+            self.assertEqual(
+                sorted(entry.relpath for entry in catalog.list_files("intern")),
+                ["clip.mp4", "notes.txt"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 # VidSync
 
-VidSync ist ein lokales Windows-Tool für ein vollständiges Backup einer internen Video-SSD auf eine externe SSD. Es vergleicht Dateien pfadunabhängig, zeigt Backup-Lücken in einem lokalen Web-Dashboard und kopiert fehlende Dateien standardmäßig nur von intern nach extern.
+VidSync ist ein lokales Windows-Tool für ein vollständiges Backup von einer Quelle auf ein Backup-Ziel. Quelle und Ziel können beliebige Festplatten oder Ordner sein. Das Tool vergleicht Dateien pfadunabhängig, zeigt Backup-Lücken in einem lokalen Web-Dashboard und kopiert fehlende Dateien standardmäßig nur von Quelle nach Backup-Ziel.
 
 ## Setup
 
@@ -16,13 +16,14 @@ Danach `config.yaml` bearbeiten:
 ```yaml
 drives:
   intern:
-    root: "X:/MEDIA Paul"      # interne Quelle
+    root: "X:/MEDIA Paul"      # Quelle
   portabel:
-    root: "D:/"                # externes Backup-Ziel
+    root: "D:/"                # Backup-Ziel
+file_extensions: []            # leer = alle Dateien; optional z.B. [".mp4", ".jpg"]
 exclude_dirs: ["model"]
 ```
 
-Die Pfade dürfen unterschiedlich sein. VidSync verwendet relative Pfade, Dateiname, Größe, Zeitstempel und optional SHA-256, statt absolute Pfade direkt zu vergleichen. Der Ordner `model` wird in der Vorlage ignoriert.
+Die Pfade dürfen unterschiedlich sein. VidSync verwendet relative Pfade, Dateiname, Größe, Zeitstempel und optional SHA-256, statt absolute Pfade direkt zu vergleichen. Der Ordner `model` wird in der Vorlage ignoriert. Im Dashboard können Quelle, Backup-Ziel, ignorierte Ordner und Dateitypen angepasst werden.
 
 ## Start
 
@@ -34,7 +35,7 @@ Das Dashboard wird unter `http://127.0.0.1:8765` geoeffnet.
 
 ## Workflow
 
-1. Laufwerkspfade in `config.yaml` eintragen.
+1. Quelle und Backup-Ziel in `config.yaml` oder im Dashboard eintragen.
 2. Dashboard starten.
 3. `Schnell-Scan` ausfuehren.
 4. Optional `Hash-Scan` ausführen.
@@ -49,6 +50,7 @@ VidSync löscht im ersten Wurf nie automatisch Dateien. `allow_delete: false` is
 - `GET /settings`
 - `POST /settings`
 - `GET /system/drives`
+- `GET /browse`
 - `POST /scan` mit `{ "drive": "intern" | "portabel" | "both", "with_hash": false }`
 - `GET /scan/{task_id}`
 - `GET /report`
