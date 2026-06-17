@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+config.yaml
+vidsync.sqlite3
+vidsync.sqlite3-*
+
+.env
+.DS_Store
+Thumbs.db

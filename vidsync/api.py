@@ -1,0 +1,599 @@
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .catalog import Catalog
+from .compare import build_report
+from .config import DRIVE_NAMES, AppConfig, load_config, save_config_values
+from .scanner import scan_drive
+from .sync import CopyAction, apply_actions, build_merge_plan
+
+
+class ScanRequest(BaseModel):
+    drive: Literal["intern", "portabel", "both"] = "both"
+    with_hash: bool = False
+
+
+class PlanRequest(BaseModel):
+    categories: list[str] = Field(default_factory=lambda: ["only_intern"])
+    conflict_strategy: str = "skip"
+
+
+class ApplyRequest(BaseModel):
+    confirm: bool = False
+    plan_id: str | None = None
+    selected_action_ids: list[str] | None = None
+    actions: list[dict[str, Any]] | None = None
+
+
+class SettingsRequest(BaseModel):
+    intern_root: str | None = None
+    portabel_root: str | None = None
+    exclude_dirs: list[str] | None = None
+
+
+@dataclass
+class TaskState:
+    id: str
+    kind: str
+    status: str = "queued"
+    message: str = ""
+    progress: dict[str, object] = field(default_factory=dict)
+    log: list[str] = field(default_factory=list)
+    result: dict[str, object] | None = None
+    error: str | None = None
+    started_at: float | None = None
+    finished_at: float | None = None
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def update(self, **values: object) -> None:
+        with self._lock:
+            for key, value in values.items():
+                setattr(self, key, value)
+
+    def add_log(self, line: str) -> None:
+        with self._lock:
+            self.log.append(line)
+            self.log = self.log[-200:]
+
+    def to_dict(self) -> dict[str, object]:
+        with self._lock:
+            return {
+                "id": self.id,
+                "kind": self.kind,
+                "status": self.status,
+                "message": self.message,
+                "progress": self.progress,
+                "log": list(self.log),
+                "result": self.result,
+                "error": self.error,
+                "started_at": self.started_at,
+                "finished_at": self.finished_at,
+            }
+
+
+class TaskManager:
+    def __init__(self) -> None:
+        self._tasks: dict[str, TaskState] = {}
+        self._lock = threading.Lock()
+
+    def start(self, kind: str, worker: callable) -> TaskState:
+        task = TaskState(id=uuid.uuid4().hex, kind=kind)
+        with self._lock:
+            self._tasks[task.id] = task
+
+        thread = threading.Thread(target=self._run, args=(task, worker), daemon=True)
+        thread.start()
+        return task
+
+    def get(self, task_id: str) -> TaskState | None:
+        with self._lock:
+            return self._tasks.get(task_id)
+
+    def running(self) -> list[dict[str, object]]:
+        with self._lock:
+            tasks = list(self._tasks.values())
+        return [task.to_dict() for task in tasks if task.to_dict()["status"] in {"queued", "running"}]
+
+    def _run(self, task: TaskState, worker: callable) -> None:
+        task.update(status="running", started_at=time.time(), message="Gestartet")
+        try:
+            result = worker(task)
+        except Exception as exc:  # noqa: BLE001 - returned through the task endpoint
+            task.add_log(str(exc))
+            task.update(
+                status="failed",
+                error=str(exc),
+                message="Fehlgeschlagen",
+                finished_at=time.time(),
+            )
+            return
+        task.update(
+            status="finished",
+            result=result,
+            message="Fertig",
+            finished_at=time.time(),
+        )
+
+
+def create_app(config_path: str | Path | None = None) -> FastAPI:
+    cfg = load_config(config_path or os.environ.get("VIDSYNC_CONFIG", "config.yaml"))
+    config_holder = {"cfg": cfg}
+    catalog = Catalog(cfg.database_path)
+    tasks = TaskManager()
+    plans: dict[str, list[CopyAction]] = {}
+    plans_lock = threading.Lock()
+
+    app = FastAPI(title="VidSync", version="0.1.0")
+    app.state.config = cfg
+    app.state.config_holder = config_holder
+    app.state.catalog = catalog
+    app.state.tasks = tasks
+    app.state.plans = plans
+
+    web_dir = Path(__file__).parent / "web"
+    app.mount("/static", StaticFiles(directory=web_dir), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(web_dir / "index.html")
+
+    @app.get("/status")
+    def status() -> dict[str, object]:
+        cfg = config_holder["cfg"]
+        stats = catalog.drive_stats()
+        return {
+            "drives": {
+                name: {
+                    "root": str(drive.root),
+                    "exists": drive.root.exists() and drive.root.is_dir(),
+                    "file_count": stats.get(name, {}).get("file_count", 0),
+                    "total_size": stats.get(name, {}).get("total_size", 0),
+                    "last_seen": stats.get(name, {}).get("last_seen"),
+                }
+                for name, drive in cfg.drives.items()
+            },
+            "database": str(cfg.database_path),
+            "running_tasks": tasks.running(),
+            "options": {
+                "use_mtime_in_match": cfg.options.use_mtime_in_match,
+                "allow_delete": cfg.options.allow_delete,
+                "exclude_dirs": sorted(cfg.exclude_dirs),
+            },
+        }
+
+    @app.get("/settings")
+    def settings() -> dict[str, object]:
+        cfg = config_holder["cfg"]
+        return _settings_payload(cfg)
+
+    @app.post("/settings")
+    def update_settings(request: SettingsRequest) -> dict[str, object]:
+        cfg = config_holder["cfg"]
+        intern_root = request.intern_root.strip() if request.intern_root is not None else None
+        portabel_root = request.portabel_root.strip() if request.portabel_root is not None else None
+        if request.intern_root is not None and not intern_root:
+            raise HTTPException(status_code=400, detail="Interne Quelle darf nicht leer sein.")
+        if request.portabel_root is not None and not portabel_root:
+            raise HTTPException(status_code=400, detail="Externes Backup darf nicht leer sein.")
+        save_config_values(
+            cfg.config_path,
+            intern_root=intern_root,
+            portabel_root=portabel_root,
+            exclude_dirs=request.exclude_dirs,
+        )
+        new_cfg = load_config(cfg.config_path)
+        config_holder["cfg"] = new_cfg
+        app.state.config = new_cfg
+        return _settings_payload(new_cfg)
+
+    @app.get("/system/drives")
+    def system_drives() -> dict[str, object]:
+        drives = []
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            root = Path(f"{letter}:/")
+            if root.exists():
+                drives.append({"root": str(root), "name": f"{letter}:"})
+        return {"drives": drives}
+
+    @app.post("/scan")
+    def start_scan(request: ScanRequest) -> dict[str, object]:
+        cfg = config_holder["cfg"]
+        selected = list(DRIVE_NAMES) if request.drive == "both" else [request.drive]
+
+        def worker(task: TaskState) -> dict[str, object]:
+            results = []
+            for drive in selected:
+                task.update(message=f"Scanne {drive}")
+                task.add_log(f"Scan startet: {drive}")
+
+                def on_progress(payload: dict[str, object]) -> None:
+                    phase = payload.get("phase", "scan")
+                    files = payload.get("files", 0)
+                    current = payload.get("current", "")
+                    task.update(
+                        progress={**payload, "drive": drive},
+                        message=f"{drive}: {phase} ({files} Dateien)",
+                    )
+                    if current:
+                        task.add_log(f"{drive}: {current}")
+
+                result = scan_drive(
+                    drive,
+                    cfg.drive_root(drive),
+                    cfg.video_extensions,
+                    catalog,
+                    with_hash=request.with_hash,
+                    exclude_dirs=cfg.exclude_dirs,
+                    progress=on_progress,
+                )
+                results.append(result.to_dict())
+                task.add_log(f"Scan fertig: {drive} ({result.files} Dateien)")
+            return {"scans": results}
+
+        task = tasks.start("scan", worker)
+        return {"task_id": task.id, "status_url": f"/scan/{task.id}"}
+
+    @app.get("/scan/{task_id}")
+    def scan_status(task_id: str) -> dict[str, object]:
+        return _task_or_404(tasks, task_id).to_dict()
+
+    @app.get("/tasks/{task_id}")
+    def task_status(task_id: str) -> dict[str, object]:
+        return _task_or_404(tasks, task_id).to_dict()
+
+    @app.get("/report")
+    def report(
+        category: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        sort: str = Query(default="category"),
+        direction: Literal["asc", "desc"] = "asc",
+        limit: int | None = Query(default=None, ge=1, le=5000),
+    ) -> dict[str, object]:
+        cfg = config_holder["cfg"]
+        data = _filtered_report_data(catalog, cfg, category, q, sort, direction, limit)
+        return data
+
+    @app.get("/report/summary")
+    def report_summary() -> dict[str, object]:
+        cfg = config_holder["cfg"]
+        sync_report = _current_report(catalog, cfg)
+        return {
+            "generated_at": sync_report.generated_at,
+            "summary": sync_report.summary,
+            "drives": sync_report.drives,
+            "copy": _copy_summary(sync_report.to_dict()["items"]),
+        }
+
+    @app.get("/export/report.csv")
+    def export_report_csv(
+        category: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        sort: str = Query(default="category"),
+        direction: Literal["asc", "desc"] = "asc",
+    ) -> Response:
+        cfg = config_holder["cfg"]
+        data = _filtered_report_data(catalog, cfg, category, q, sort, direction, None)
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(
+            output,
+            fieldnames=[
+                "category",
+                "name",
+                "size",
+                "intern_relpath",
+                "portabel_relpath",
+                "reason",
+                "suggested_action",
+                "verified_hash",
+            ],
+        )
+        writer.writeheader()
+        for item in data["items"]:
+            writer.writerow(
+                {
+                    "category": item.get("category", ""),
+                    "name": item.get("name", ""),
+                    "size": item.get("size", 0),
+                    "intern_relpath": item.get("intern_relpath") or "",
+                    "portabel_relpath": item.get("portabel_relpath") or "",
+                    "reason": item.get("reason") or "",
+                    "suggested_action": _action_label(item),
+                    "verified_hash": item.get("verified_hash", False),
+                }
+            )
+        for duplicate in data["duplicates"]:
+            writer.writerow(
+                {
+                    "category": "duplicate",
+                    "name": duplicate.get("sha256", ""),
+                    "size": duplicate.get("size", 0),
+                    "intern_relpath": "\n".join(duplicate.get("paths", []))
+                    if duplicate.get("drive") == "intern"
+                    else "",
+                    "portabel_relpath": "\n".join(duplicate.get("paths", []))
+                    if duplicate.get("drive") == "portabel"
+                    else "",
+                    "reason": f"{duplicate.get('count', 0)} Kopien",
+                    "suggested_action": "Info",
+                    "verified_hash": True,
+                }
+            )
+        return Response(
+            output.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="vidsync-report.csv"'},
+        )
+
+    @app.get("/export/report.json")
+    def export_report_json(
+        category: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        sort: str = Query(default="category"),
+        direction: Literal["asc", "desc"] = "asc",
+    ) -> Response:
+        cfg = config_holder["cfg"]
+        data = _filtered_report_data(catalog, cfg, category, q, sort, direction, None)
+        return Response(
+            json.dumps(data, ensure_ascii=False, indent=2),
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="vidsync-report.json"'},
+        )
+
+    @app.post("/plan")
+    def plan(request: PlanRequest) -> dict[str, object]:
+        cfg = config_holder["cfg"]
+        if request.conflict_strategy != "skip":
+            raise HTTPException(
+                status_code=400,
+                detail="Konfliktstrategien ausser 'skip' sind im sicheren ersten Wurf deaktiviert.",
+            )
+        sync_report = _current_report(catalog, cfg)
+        actions = build_merge_plan(sync_report, include_categories=request.categories)
+        plan_id = uuid.uuid4().hex
+        with plans_lock:
+            plans[plan_id] = actions
+        return {
+            "plan_id": plan_id,
+            "dry_run": True,
+            "action_count": len(actions),
+            "total_bytes": sum(action.size for action in actions),
+            "actions": [action.to_dict() for action in actions],
+        }
+
+    @app.post("/apply")
+    def apply(request: ApplyRequest) -> dict[str, object]:
+        cfg = config_holder["cfg"]
+        if not request.confirm:
+            raise HTTPException(status_code=400, detail="Ausfuehren braucht confirm=true.")
+
+        actions = _resolve_actions(request, plans, plans_lock)
+        if not actions:
+            raise HTTPException(status_code=400, detail="Keine Aktionen ausgewaehlt.")
+
+        def worker(task: TaskState) -> dict[str, object]:
+            task.add_log(f"Apply startet: {len(actions)} Aktionen")
+
+            def on_progress(payload: dict[str, object]) -> None:
+                task.update(progress=payload, message=f"Aktion {payload.get('index')}/{payload.get('total')}")
+                message = payload.get("message")
+                if message:
+                    task.add_log(str(message))
+
+            results = apply_actions(actions, cfg.drive_roots(), progress=on_progress)
+            return {
+                "results": [result.to_dict() for result in results],
+                "copied": sum(1 for result in results if result.status == "copied"),
+                "skipped": sum(1 for result in results if result.status == "skipped"),
+                "errors": sum(1 for result in results if result.status == "error"),
+                "bytes": sum(result.bytes for result in results),
+            }
+
+        task = tasks.start("apply", worker)
+        return {"task_id": task.id, "status_url": f"/apply/{task.id}"}
+
+    @app.get("/apply/{task_id}")
+    def apply_status(task_id: str) -> dict[str, object]:
+        return _task_or_404(tasks, task_id).to_dict()
+
+    return app
+
+
+def _current_report(catalog: Catalog, cfg: AppConfig):
+    return build_report(
+        catalog.list_files("intern"),
+        catalog.list_files("portabel"),
+        use_mtime_in_match=cfg.options.use_mtime_in_match,
+    )
+
+
+def _settings_payload(cfg: AppConfig) -> dict[str, object]:
+    return {
+        "drives": {
+            "intern": {"root": str(cfg.drive_root("intern"))},
+            "portabel": {"root": str(cfg.drive_root("portabel"))},
+        },
+        "exclude_dirs": sorted(cfg.exclude_dirs),
+        "backup": {
+            "source_drive": "intern",
+            "target_drive": "portabel",
+            "default_plan_categories": ["only_intern"],
+        },
+    }
+
+
+def _filtered_report_data(
+    catalog: Catalog,
+    cfg: AppConfig,
+    category: str | None,
+    q: str | None,
+    sort: str,
+    direction: str,
+    limit: int | None,
+) -> dict[str, object]:
+    sync_report = _current_report(catalog, cfg)
+    data = sync_report.to_dict()
+    query = (q or "").casefold().strip()
+
+    if category:
+        if category == "duplicate":
+            data["items"] = []
+        else:
+            data["items"] = [item for item in data["items"] if item["category"] == category]
+            data["duplicates"] = []
+
+    if query:
+        data["items"] = [item for item in data["items"] if _item_matches_query(item, query)]
+        data["duplicates"] = [
+            item for item in data["duplicates"] if _duplicate_matches_query(item, query)
+        ]
+
+    data["items"] = _sort_items(data["items"], sort, direction)
+    data["duplicates"] = _sort_duplicates(data["duplicates"], sort, direction)
+    data["filtered"] = {
+        "items": len(data["items"]),
+        "duplicates": len(data["duplicates"]),
+    }
+
+    if limit is not None:
+        data["items"] = data["items"][:limit]
+        data["duplicates"] = data["duplicates"][:limit]
+
+    data["copy"] = _copy_summary(data["items"])
+    return data
+
+
+def _sort_items(items: list[dict[str, object]], sort: str, direction: str) -> list[dict[str, object]]:
+    reverse = direction == "desc"
+    return sorted(items, key=lambda item: _item_sort_key(item, sort), reverse=reverse)
+
+
+def _sort_duplicates(
+    duplicates: list[dict[str, object]], sort: str, direction: str
+) -> list[dict[str, object]]:
+    reverse = direction == "desc"
+    return sorted(
+        duplicates,
+        key=lambda item: (
+            int(item.get("size") or 0) if sort == "size" else str(item.get("drive") or ""),
+            str((item.get("paths") or [""])[0]).casefold(),
+        ),
+        reverse=reverse,
+    )
+
+
+def _item_sort_key(item: dict[str, object], sort: str) -> tuple[object, ...]:
+    category_order = {
+        "conflict": 0,
+        "only_intern": 1,
+        "only_portabel": 2,
+        "in_sync": 3,
+    }
+    if sort == "name":
+        return (str(item.get("name") or "").casefold(),)
+    if sort == "size":
+        return (int(item.get("size") or 0), str(item.get("name") or "").casefold())
+    if sort == "intern":
+        return (str(item.get("intern_relpath") or "").casefold(),)
+    if sort == "portabel":
+        return (str(item.get("portabel_relpath") or "").casefold(),)
+    if sort == "action":
+        return (_action_label(item).casefold(), str(item.get("name") or "").casefold())
+    return (
+        category_order.get(str(item.get("category")), 99),
+        str(item.get("name") or "").casefold(),
+        int(item.get("size") or 0),
+    )
+
+
+def _copy_summary(items: list[dict[str, object]]) -> dict[str, dict[str, int]]:
+    summary = {
+        "intern_to_portabel": {"count": 0, "bytes": 0},
+        "portabel_to_intern": {"count": 0, "bytes": 0},
+    }
+    for item in items:
+        action = item.get("suggested_action")
+        if not isinstance(action, dict) or action.get("type") != "copy":
+            continue
+        if action.get("source_drive") == "intern" and action.get("target_drive") == "portabel":
+            bucket = summary["intern_to_portabel"]
+        elif action.get("source_drive") == "portabel" and action.get("target_drive") == "intern":
+            bucket = summary["portabel_to_intern"]
+        else:
+            continue
+        bucket["count"] += 1
+        bucket["bytes"] += int(action.get("size") or 0)
+    return summary
+
+
+def _action_label(item: dict[str, object]) -> str:
+    action = item.get("suggested_action")
+    if not isinstance(action, dict):
+        return "Keine Auto-Aktion"
+    if action.get("type") != "copy":
+        return str(action.get("type") or "Aktion")
+    return f"{action.get('source_drive')} -> {action.get('target_drive')}"
+
+
+def _resolve_actions(
+    request: ApplyRequest,
+    plans: dict[str, list[CopyAction]],
+    plans_lock: threading.Lock,
+) -> list[CopyAction | dict[str, object]]:
+    if request.actions is not None:
+        actions: list[CopyAction | dict[str, object]] = request.actions
+    elif request.plan_id:
+        with plans_lock:
+            actions = list(plans.get(request.plan_id, []))
+        if not actions:
+            raise HTTPException(status_code=404, detail="Plan nicht gefunden.")
+    else:
+        raise HTTPException(status_code=400, detail="plan_id oder actions erforderlich.")
+
+    if request.selected_action_ids:
+        selected = set(request.selected_action_ids)
+        filtered = []
+        for action in actions:
+            action_id = action.id if isinstance(action, CopyAction) else str(action.get("id"))
+            if action_id in selected:
+                filtered.append(action)
+        actions = filtered
+
+    return actions
+
+
+def _task_or_404(tasks: TaskManager, task_id: str) -> TaskState:
+    task = tasks.get(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task nicht gefunden.")
+    return task
+
+
+def _item_matches_query(item: dict[str, object], query: str) -> bool:
+    fields = [
+        item.get("name"),
+        item.get("category"),
+        item.get("intern_relpath"),
+        item.get("portabel_relpath"),
+        item.get("reason"),
+    ]
+    return any(query in str(field or "").casefold() for field in fields)
+
+
+def _duplicate_matches_query(item: dict[str, object], query: str) -> bool:
+    fields = [item.get("drive"), item.get("sha256"), *(item.get("paths") or [])]
+    return any(query in str(field or "").casefold() for field in fields)

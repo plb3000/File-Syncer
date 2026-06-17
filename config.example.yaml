@@ -1,0 +1,15 @@
+drives:
+  intern:
+    root: "X:/MEDIA Paul"      # interne Quelle
+  portabel:
+    root: "D:/"                # externes Backup-Ziel
+video_extensions: [".mp4", ".mov", ".mkv", ".avi", ".m4v", ".wmv", ".mts", ".m2ts"]
+exclude_dirs: ["model"]
+options:
+  use_mtime_in_match: true
+  allow_delete: false
+server:
+  host: "127.0.0.1"
+  port: 8765
+database:
+  path: "vidsync.sqlite3"

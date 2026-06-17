@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>VidSync</title>
+    <link rel="stylesheet" href="/static/style.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <h1>VidSync</h1>
+        <p id="subtitle">Backup-Abdeckung der internen Quelle</p>
+      </div>
+      <div class="toolbar">
+        <select id="scanDrive" aria-label="Scan-Ziel">
+          <option value="both">Beide Laufwerke</option>
+          <option value="intern">Nur intern</option>
+          <option value="portabel">Nur portabel</option>
+        </select>
+        <button id="scanFast" type="button">Schnell-Scan</button>
+        <button id="scanHash" type="button">Hash-Scan</button>
+        <button id="refresh" type="button" class="secondary">Aktualisieren</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="overview" aria-label="Übersicht">
+        <article class="tile">
+          <span>Intern</span>
+          <strong id="internFiles">0</strong>
+          <small id="internRoot">-</small>
+        </article>
+        <article class="tile">
+          <span>Backup</span>
+          <strong id="portabelFiles">0</strong>
+          <small id="portabelRoot">-</small>
+        </article>
+        <article class="tile good">
+          <span>Gesichert</span>
+          <strong id="inSync">0</strong>
+          <small id="inSyncBytes">0 B</small>
+        </article>
+        <article class="tile warn">
+          <span>Backup-Lücken</span>
+          <strong id="missing">0</strong>
+          <small id="missingBytes">0 B</small>
+        </article>
+        <article class="tile danger">
+          <span>Extern extra</span>
+          <strong id="conflicts">0</strong>
+          <small id="duplicates">0 Konflikte</small>
+        </article>
+      </section>
+
+      <section class="health-band" aria-label="Abgleichstatus">
+        <div>
+          <div class="metric-line">
+            <strong id="coverageLabel">0%</strong>
+          <span>Backup-Abdeckung</span>
+          </div>
+          <div class="meter" aria-hidden="true">
+            <span id="coverageBar"></span>
+          </div>
+        </div>
+        <div class="copy-flow">
+          <span id="copyToPortabel">Intern → Backup: 0 Dateien</span>
+          <span id="copyToIntern">Extern extra: 0 Dateien</span>
+        </div>
+      </section>
+
+      <section class="settings-panel" aria-label="Laufwerke">
+        <label>
+          <span>Interne Quelle</span>
+          <input id="internRootInput" type="text" list="driveOptions" autocomplete="off">
+        </label>
+        <label>
+          <span>Externes Backup</span>
+          <input id="portabelRootInput" type="text" list="driveOptions" autocomplete="off">
+        </label>
+        <label>
+          <span>Ignorierte Ordner</span>
+          <input id="excludeDirsInput" type="text" autocomplete="off">
+        </label>
+        <button id="saveSettings" type="button" class="secondary">Speichern</button>
+        <datalist id="driveOptions"></datalist>
+      </section>
+
+      <section class="task-strip" id="taskStrip" hidden>
+        <div>
+          <strong id="taskTitle">Task</strong>
+          <span id="taskMessage">-</span>
+        </div>
+        <progress id="taskProgress" max="100"></progress>
+      </section>
+
+      <section class="workbench">
+        <div class="panel diff-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Bestand</h2>
+              <small id="rowCount">0 Einträge</small>
+            </div>
+            <div class="export-buttons">
+              <button id="exportCsv" type="button" class="secondary">CSV</button>
+              <button id="exportJson" type="button" class="secondary">JSON</button>
+            </div>
+          </div>
+
+          <div class="filter-row">
+            <div class="category-tabs" id="categoryTabs" role="tablist" aria-label="Kategorie">
+              <button type="button" class="active" data-category="">Alle <span id="tabAll">0</span></button>
+              <button type="button" data-category="in_sync">Synchron <span id="tabSync">0</span></button>
+              <button type="button" data-category="only_intern">Backup-Lücken <span id="tabOnlyIntern">0</span></button>
+              <button type="button" data-category="only_portabel">Extern extra <span id="tabOnlyPortabel">0</span></button>
+              <button type="button" data-category="conflict">Konflikt <span id="tabConflict">0</span></button>
+              <button type="button" data-category="duplicate">Duplikate <span id="tabDuplicate">0</span></button>
+            </div>
+            <div class="table-tools">
+              <input id="query" type="search" placeholder="Suchen" autocomplete="off">
+              <select id="sortBy" aria-label="Sortieren">
+                <option value="category">Kategorie</option>
+                <option value="name">Name</option>
+                <option value="size">Größe</option>
+                <option value="intern">Intern-Pfad</option>
+                <option value="portabel">Portabel-Pfad</option>
+                <option value="action">Aktion</option>
+              </select>
+              <button id="sortDirection" type="button" class="icon-button" aria-label="Sortierrichtung">↑</button>
+              <label class="toggle">
+                <input id="onlyActionable" type="checkbox">
+                <span>Kopierbar</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Kategorie</th>
+                  <th>Name</th>
+                  <th>Größe</th>
+                  <th>Intern</th>
+                  <th>Portabel</th>
+                  <th>Aktion</th>
+                </tr>
+              </thead>
+              <tbody id="diffRows"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <aside class="panel plan-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Backup-Plan</h2>
+              <small id="selectedSummary">0 ausgewählt</small>
+            </div>
+            <button id="makePlan" type="button">Plan</button>
+          </div>
+          <div class="plan-stats">
+            <div>
+              <span>Intern → Backup</span>
+              <strong id="planToPortabel">0</strong>
+            </div>
+            <div>
+              <span>Extern extra</span>
+              <strong id="planToIntern">0</strong>
+            </div>
+          </div>
+          <div class="plan-controls">
+            <button id="selectAllActions" type="button" class="secondary" disabled>Alle</button>
+            <button id="selectNoActions" type="button" class="secondary" disabled>Keine</button>
+          </div>
+          <div id="planSummary" class="empty-state">Noch kein Plan erzeugt.</div>
+          <div id="planActions" class="action-list"></div>
+          <button id="applyPlan" type="button" class="danger-button" disabled>Ausführen</button>
+          <pre id="log" aria-label="Log"></pre>
+        </aside>
+      </section>
+    </main>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
