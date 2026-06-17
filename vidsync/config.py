@@ -29,6 +29,9 @@ class DriveConfig:
 class OptionsConfig:
     use_mtime_in_match: bool = True
     allow_delete: bool = False
+    warn_large_copy_gb: int = 50
+    warn_many_files: int = 500
+    show_safety_warnings: bool = True
 
 
 @dataclass(frozen=True)
@@ -187,6 +190,9 @@ def _load_options(value: Any) -> OptionsConfig:
     return OptionsConfig(
         use_mtime_in_match=bool(data.get("use_mtime_in_match", True)),
         allow_delete=bool(data.get("allow_delete", False)),
+        warn_large_copy_gb=int(data.get("warn_large_copy_gb", 50)),
+        warn_many_files=int(data.get("warn_many_files", 500)),
+        show_safety_warnings=bool(data.get("show_safety_warnings", True)),
     )
 
 

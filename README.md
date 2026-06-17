@@ -52,6 +52,14 @@ VidSync löscht im ersten Wurf nie automatisch Dateien. `allow_delete: false` is
 - Der letzte fehlerfreie Backup-Lauf wird lokal gespeichert und im Dashboard angezeigt.
 - Fehler pro Datei werden im Task-Log und im Task-Ergebnis sichtbar.
 
+## v0.4 Media Backup Safety
+
+- Dateien, die nur auf dem Backup-Ziel liegen, werden als `Archiv auf Backup` behandelt.
+- Das Dashboard zeigt freien Speicher auf dem Backup-Ziel.
+- Kopierpläne warnen bei zu wenig Speicher, sehr großen Datenmengen oder sehr vielen Dateien.
+- Standard-Ignorierliste ist auf Foto-/Video-Platten ausgelegt und überspringt System-/Cache-Ordner.
+- Duplikatgruppen werden nach Hash angezeigt, sobald Hashes vorhanden sind. Es wird niemals automatisch gelöscht.
+
 ## API
 
 - `GET /status`

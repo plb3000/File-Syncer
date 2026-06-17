@@ -4,10 +4,27 @@ drives:
   portabel:
     root: "D:/"                # Backup-Ziel: beliebige Festplatte oder beliebiger Ordner
 file_extensions: []            # leer = alle Dateien; Beispiel: [".mp4", ".jpg", ".pdf"]
-exclude_dirs: ["model"]
+exclude_dirs:
+  - "$RECYCLE.BIN"
+  - "System Volume Information"
+  - ".Spotlight-V100"
+  - ".Trashes"
+  - ".fseventsd"
+  - "@eaDir"
+  - "node_modules"
+  - ".git"
+  - ".venv"
+  - "__pycache__"
+  - "cache"
+  - "tmp"
+  - "temp"
+  - "model"
 options:
   use_mtime_in_match: true
   allow_delete: false
+  show_safety_warnings: true
+  warn_large_copy_gb: 50
+  warn_many_files: 500
 server:
   host: "127.0.0.1"
   port: 8765

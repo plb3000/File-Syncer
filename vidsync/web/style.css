@@ -177,7 +177,8 @@ main {
 .health-band,
 .task-strip,
 .settings-panel,
-.browser-panel {
+.browser-panel,
+.safety-panel {
   margin-top: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -235,6 +236,33 @@ main {
   border-radius: 999px;
   padding: 6px 10px;
   background: var(--surface-2);
+}
+
+.safety-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.safety-panel strong,
+.safety-panel small {
+  display: block;
+}
+
+.safety-warnings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.safety-warnings span {
+  border: 1px solid #efca89;
+  border-radius: 999px;
+  background: var(--amber-2);
+  color: var(--amber);
+  padding: 6px 10px;
 }
 
 .settings-panel {
@@ -604,6 +632,7 @@ td:nth-child(6) {
   .workbench,
   .filter-row,
   .health-band,
+  .safety-panel,
   .settings-panel {
     grid-template-columns: 1fr;
   }

@@ -6,7 +6,8 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from vidsync.api import _browse_payload, _raise_for_unsafe_roots, _settings_payload
+from vidsync.api import _browse_payload, _capacity_warnings, _plan_warnings, _raise_for_unsafe_roots, _settings_payload
+from vidsync.sync import CopyAction
 from vidsync.config import load_config
 
 
@@ -82,6 +83,45 @@ database:
 
             with self.assertRaises(HTTPException):
                 _raise_for_unsafe_roots(root, root)
+
+    def test_capacity_warning_when_plan_exceeds_free_space(self) -> None:
+        warnings = _capacity_warnings(
+            20,
+            {"portabel": {"available": True, "free": 10, "total": 100}},
+        )
+
+        self.assertTrue(warnings)
+
+    def test_plan_warnings_can_be_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "source"
+            target = base / "target"
+            source.mkdir()
+            target.mkdir()
+            config = base / "config.yaml"
+            config.write_text(
+                f"""
+drives:
+  intern:
+    root: "{source.as_posix()}"
+  portabel:
+    root: "{target.as_posix()}"
+options:
+  show_safety_warnings: false
+database:
+  path: "{(base / 'db.sqlite3').as_posix()}"
+""",
+                encoding="utf-8",
+            )
+            cfg = load_config(config)
+
+            warnings = _plan_warnings(
+                [CopyAction("a", "copy", "intern", "a", "portabel", "a", 10**12)],
+                cfg,
+            )
+
+            self.assertEqual(warnings, [])
 
 
 if __name__ == "__main__":

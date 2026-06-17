@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -195,11 +196,15 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             "running_tasks": tasks.running(),
             "last_backup": _load_state(cfg).get("last_backup"),
             "warnings": _root_warnings(cfg),
+            "storage": _storage_payload(cfg),
             "options": {
                 "use_mtime_in_match": cfg.options.use_mtime_in_match,
                 "allow_delete": cfg.options.allow_delete,
                 "exclude_dirs": sorted(cfg.exclude_dirs),
                 "file_extensions": sorted(cfg.file_extensions),
+                "show_safety_warnings": cfg.options.show_safety_warnings,
+                "warn_large_copy_gb": cfg.options.warn_large_copy_gb,
+                "warn_many_files": cfg.options.warn_many_files,
             },
         }
 
@@ -340,6 +345,7 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             "drives": sync_report.drives,
             "copy": _copy_summary(sync_report.to_dict()["items"]),
             "last_backup": _load_state(cfg).get("last_backup"),
+            "safety": _safety_payload(sync_report.to_dict(), cfg),
         }
 
     @app.post("/verify-gaps")
@@ -502,6 +508,7 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             "dry_run": True,
             "action_count": len(actions),
             "total_bytes": sum(action.size for action in actions),
+            "warnings": _plan_warnings(actions, cfg),
             "actions": [action.to_dict() for action in actions],
         }
 
@@ -621,6 +628,84 @@ def _settings_payload(cfg: AppConfig) -> dict[str, object]:
             "default_plan_categories": ["only_intern"],
         },
     }
+
+
+def _storage_payload(cfg: AppConfig) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for drive in DRIVE_NAMES:
+        root = cfg.drive_root(drive)
+        try:
+            usage = shutil.disk_usage(root)
+        except OSError:
+            result[drive] = {"available": False}
+            continue
+        result[drive] = {
+            "available": True,
+            "total": usage.total,
+            "used": usage.used,
+            "free": usage.free,
+        }
+    return result
+
+
+def _safety_payload(report_data: dict[str, object], cfg: AppConfig) -> dict[str, object]:
+    items = report_data.get("items", [])
+    duplicates = report_data.get("duplicates", [])
+    copy = _copy_summary(items if isinstance(items, list) else [])
+    actions_bytes = copy["intern_to_portabel"]["bytes"]
+    actions_count = copy["intern_to_portabel"]["count"]
+    storage = _storage_payload(cfg)
+    warnings = []
+    if cfg.options.show_safety_warnings:
+        warnings.extend(_capacity_warnings(actions_bytes, storage))
+        if actions_bytes >= cfg.options.warn_large_copy_gb * 1024**3:
+            warnings.append(
+                f"Großer Kopierplan: {actions_bytes / 1024**3:.1f} GB würden auf das Backup kopiert."
+            )
+        if actions_count >= cfg.options.warn_many_files:
+            warnings.append(f"Viele Dateien im Kopierplan: {actions_count} Dateien.")
+    return {
+        "warnings": warnings,
+        "storage": storage,
+        "duplicate_groups": len(duplicates) if isinstance(duplicates, list) else 0,
+        "duplicate_bytes": _duplicate_wasted_bytes(duplicates if isinstance(duplicates, list) else []),
+    }
+
+
+def _plan_warnings(actions: list[CopyAction], cfg: AppConfig) -> list[str]:
+    if not cfg.options.show_safety_warnings:
+        return []
+    total_bytes = sum(action.size for action in actions)
+    warnings = _capacity_warnings(total_bytes, _storage_payload(cfg))
+    if total_bytes >= cfg.options.warn_large_copy_gb * 1024**3:
+        warnings.append(f"Dieser Plan kopiert {total_bytes / 1024**3:.1f} GB.")
+    if len(actions) >= cfg.options.warn_many_files:
+        warnings.append(f"Dieser Plan kopiert {len(actions)} Dateien.")
+    return warnings
+
+
+def _capacity_warnings(required_bytes: int, storage: dict[str, object]) -> list[str]:
+    target = storage.get("portabel")
+    if not isinstance(target, dict) or not target.get("available"):
+        return ["Freier Speicher auf dem Backup-Ziel konnte nicht gelesen werden."]
+    free = int(target.get("free") or 0)
+    if required_bytes > free:
+        return [
+            f"Nicht genug freier Speicher auf dem Backup-Ziel: benötigt {required_bytes / 1024**3:.1f} GB, frei {free / 1024**3:.1f} GB."
+        ]
+    if required_bytes and free - required_bytes < 10 * 1024**3:
+        return ["Nach dem Kopieren bleiben weniger als 10 GB auf dem Backup-Ziel frei."]
+    return []
+
+
+def _duplicate_wasted_bytes(duplicates: list[dict[str, object]]) -> int:
+    total = 0
+    for duplicate in duplicates:
+        count = int(duplicate.get("count") or 0)
+        size = int(duplicate.get("size") or 0)
+        if count > 1:
+            total += (count - 1) * size
+    return total
 
 
 def _browse_payload(path: str | None, cfg: AppConfig) -> dict[str, object]:

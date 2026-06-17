@@ -47,7 +47,7 @@
           <small id="missingBytes">0 B</small>
         </article>
         <article class="tile danger">
-          <span>Extern extra</span>
+          <span>Archiv auf Backup</span>
           <strong id="conflicts">0</strong>
           <small id="duplicates">0 Konflikte</small>
         </article>
@@ -65,9 +65,16 @@
         </div>
         <div class="copy-flow">
           <span id="copyToPortabel">Intern → Backup: 0 Dateien</span>
-          <span id="copyToIntern">Extern extra: 0 Dateien</span>
+          <span id="copyToIntern">Archiv: 0 Dateien</span>
           <span id="lastBackup">Noch kein Backup-Lauf</span>
         </div>
+      </section>
+      <section class="safety-panel" aria-label="Sicherheit">
+        <div>
+          <strong id="targetFree">Ziel frei: -</strong>
+          <small id="safetySummary">Keine Warnungen.</small>
+        </div>
+        <div id="safetyWarnings" class="safety-warnings"></div>
       </section>
 
       <section class="settings-panel" aria-label="Ordner und Filter">
@@ -136,7 +143,7 @@
               <button type="button" class="active" data-category="">Alle <span id="tabAll">0</span></button>
               <button type="button" data-category="in_sync">Synchron <span id="tabSync">0</span></button>
               <button type="button" data-category="only_intern">Backup-Lücken <span id="tabOnlyIntern">0</span></button>
-              <button type="button" data-category="only_portabel">Extern extra <span id="tabOnlyPortabel">0</span></button>
+              <button type="button" data-category="only_portabel">Archiv <span id="tabOnlyPortabel">0</span></button>
               <button type="button" data-category="conflict">Konflikt <span id="tabConflict">0</span></button>
               <button type="button" data-category="duplicate">Duplikate <span id="tabDuplicate">0</span></button>
             </div>
@@ -189,7 +196,7 @@
               <strong id="planToPortabel">0</strong>
             </div>
             <div>
-              <span>Extern extra</span>
+              <span>Archiv</span>
               <strong id="planToIntern">0</strong>
             </div>
           </div>

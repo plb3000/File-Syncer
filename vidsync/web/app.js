@@ -15,7 +15,7 @@ const state = {
 const labels = {
   in_sync: "Synchron",
   only_intern: "Backup-Lücke",
-  only_portabel: "Extern extra",
+  only_portabel: "Archiv",
   conflict: "Konflikt",
   duplicate: "Duplikat",
 };
@@ -198,8 +198,9 @@ function renderSummary(summary, copy) {
 
   const toPortabel = copy?.intern_to_portabel || { count: 0, bytes: 0 };
   setText("copyToPortabel", `Quelle → Ziel: ${toPortabel.count} Dateien, ${formatBytes(toPortabel.bytes)}`);
-  setText("copyToIntern", `Extern extra: ${onlyPortabel.count} Dateien, ${formatBytes(onlyPortabel.bytes)}`);
+  setText("copyToIntern", `Archiv: ${onlyPortabel.count} Dateien, ${formatBytes(onlyPortabel.bytes)}`);
   setText("lastBackup", formatLastBackup(state.overview?.last_backup));
+  renderSafety(state.overview?.safety);
 }
 
 function renderRowsFromState() {
@@ -263,7 +264,7 @@ function onCategoryClick(event) {
 
 function actionText(item) {
   if (item.category === "only_intern") return "Ins Backup kopieren";
-  if (item.category === "only_portabel") return "Extern extra";
+  if (item.category === "only_portabel") return "Archiv auf Backup";
   if (!item.suggested_action) return "Keine Auto-Aktion";
   const action = item.suggested_action;
   return `${action.source_drive} → ${action.target_drive}`;
@@ -314,6 +315,7 @@ function renderPlan(plan) {
   setText("planToPortabel", toPortabel.length);
   setText("planToIntern", externalExtra.count);
   setText("planSummary", `${plan.action_count} Dateien ins Ziel, ${formatBytes(plan.total_bytes)}. Dry-Run.`);
+  renderPlanWarnings(plan.warnings || []);
 
   const hasActions = plan.actions.length > 0;
   document.getElementById("selectAllActions").disabled = !hasActions;
@@ -458,6 +460,29 @@ function formatBytes(bytes) {
     index += 1;
   }
   return `${size.toFixed(size >= 10 ? 1 : 2)} ${units[index]}`;
+}
+
+function renderSafety(safety) {
+  const target = safety?.storage?.portabel;
+  if (target?.available) {
+    setText("targetFree", `Ziel frei: ${formatBytes(target.free)} von ${formatBytes(target.total)}`);
+  } else {
+    setText("targetFree", "Ziel frei: unbekannt");
+  }
+  const duplicateText =
+    safety && safety.duplicate_groups
+      ? `Duplikate: ${safety.duplicate_groups} Gruppen, ca. ${formatBytes(safety.duplicate_bytes)} möglich frei.`
+      : "Duplikate: keine Hash-Gruppen bekannt.";
+  const warnings = safety?.warnings || [];
+  setText("safetySummary", warnings.length ? `${warnings.length} Warnung(en). ${duplicateText}` : `Keine Warnungen. ${duplicateText}`);
+  document.getElementById("safetyWarnings").innerHTML = warnings
+    .map((warning) => `<span>${escapeHtml(warning)}</span>`)
+    .join("");
+}
+
+function renderPlanWarnings(warnings) {
+  if (!warnings.length) return;
+  document.getElementById("planSummary").textContent += ` Warnung: ${warnings.join(" ")}`;
 }
 
 function formatEta(seconds) {
