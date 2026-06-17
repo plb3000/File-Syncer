@@ -7,6 +7,7 @@ const state = {
   sortBy: "category",
   direction: "asc",
   activeTask: null,
+  activeTaskUrl: null,
   browseTargetInput: null,
   browsePath: null,
 };
@@ -21,8 +22,9 @@ const labels = {
 
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("scanFast").addEventListener("click", () => startScan(false));
-  document.getElementById("scanHash").addEventListener("click", () => startScan(true));
+  document.getElementById("scanHash").addEventListener("click", verifyGaps);
   document.getElementById("refresh").addEventListener("click", refreshAll);
+  document.getElementById("cancelTask").addEventListener("click", cancelActiveTask);
   document.getElementById("saveSettings").addEventListener("click", saveSettings);
   document.getElementById("browseSource").addEventListener("click", () => openBrowser("internRootInput"));
   document.getElementById("browseTarget").addEventListener("click", () => openBrowser("portabelRootInput"));
@@ -197,6 +199,7 @@ function renderSummary(summary, copy) {
   const toPortabel = copy?.intern_to_portabel || { count: 0, bytes: 0 };
   setText("copyToPortabel", `Quelle → Ziel: ${toPortabel.count} Dateien, ${formatBytes(toPortabel.bytes)}`);
   setText("copyToIntern", `Extern extra: ${onlyPortabel.count} Dateien, ${formatBytes(onlyPortabel.bytes)}`);
+  setText("lastBackup", formatLastBackup(state.overview?.last_backup));
 }
 
 function renderRowsFromState() {
@@ -285,6 +288,14 @@ async function startScan(withHash) {
   pollTask(response.status_url, withHash ? "Hash-Scan" : "Scan");
 }
 
+async function verifyGaps() {
+  const response = await fetchJson("/verify-gaps", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  pollTask(response.status_url, "Lücken verifizieren");
+}
+
 async function makePlan() {
   const plan = await fetchJson("/plan", {
     method: "POST",
@@ -356,6 +367,7 @@ async function applyPlan() {
 
 async function pollTask(url, title) {
   state.activeTask = url;
+  state.activeTaskUrl = url;
   const strip = document.getElementById("taskStrip");
   strip.hidden = false;
   setText("taskTitle", title);
@@ -374,10 +386,15 @@ async function pollTask(url, title) {
       progressEl.removeAttribute("value");
       progressEl.setAttribute("aria-busy", "true");
     }
+    const eta = formatEta(progress.eta_seconds);
+    const current = progress.current ? ` · ${progress.current}` : "";
+    const etaLabel = eta ? ` · ETA ${eta}` : "";
+    setText("taskMessage", `${task.message || task.status}${etaLabel}${current}`);
     renderLog(task.log || []);
 
-    if (task.status === "finished" || task.status === "failed") {
+    if (task.status === "finished" || task.status === "failed" || task.status === "cancelled") {
       state.activeTask = null;
+      state.activeTaskUrl = null;
       await refreshAll();
       if (task.status === "failed") {
         renderLog([...(task.log || []), task.error || "Fehler"]);
@@ -386,6 +403,13 @@ async function pollTask(url, title) {
     }
     await sleep(1000);
   }
+}
+
+async function cancelActiveTask() {
+  if (!state.activeTaskUrl) return;
+  const taskId = state.activeTaskUrl.split("/").filter(Boolean).pop();
+  if (!taskId) return;
+  await fetchJson(`/tasks/${taskId}/cancel`, { method: "POST", body: JSON.stringify({}) });
 }
 
 function exportReport(format) {
@@ -434,6 +458,27 @@ function formatBytes(bytes) {
     index += 1;
   }
   return `${size.toFixed(size >= 10 ? 1 : 2)} ${units[index]}`;
+}
+
+function formatEta(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  if (value < 60) return `${Math.ceil(value)}s`;
+  const minutes = Math.floor(value / 60);
+  const rest = Math.ceil(value % 60);
+  if (minutes < 60) return `${minutes}m ${rest}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m`;
+}
+
+function formatLastBackup(lastBackup) {
+  if (!lastBackup) return "Noch kein Backup-Lauf";
+  const date = new Date(Number(lastBackup.finished_at || 0) * 1000);
+  if (Number.isNaN(date.getTime())) return "Letzter Backup-Lauf unbekannt";
+  const copied = Number(lastBackup.copied || 0);
+  const skipped = Number(lastBackup.skipped || 0);
+  const bytes = formatBytes(lastBackup.bytes || 0);
+  return `Letztes Backup: ${date.toLocaleString()} · ${copied} kopiert, ${skipped} übersprungen, ${bytes}`;
 }
 
 function escapeHtml(value) {

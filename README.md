@@ -38,11 +38,19 @@ Das Dashboard wird unter `http://127.0.0.1:8765` geoeffnet.
 1. Quelle und Backup-Ziel in `config.yaml` oder im Dashboard eintragen.
 2. Dashboard starten.
 3. `Schnell-Scan` ausfuehren.
-4. Optional `Hash-Scan` ausführen.
+4. Optional `Lücken verifizieren` ausführen, um nur fehlende Quelldateien per SHA-256 zu hashen.
 5. `Plan` erzeugt nur einen Dry-Run für fehlende Dateien auf dem externen Backup.
 6. Erst `Ausführen` kopiert die ausgewählten Dateien.
 
 VidSync löscht im ersten Wurf nie automatisch Dateien. `allow_delete: false` ist die Vorgabe und es gibt keinen Lösch-Endpunkt. Dateien, die nur extern existieren, werden als Info gezeigt, aber nicht in den Standard-Backup-Plan aufgenommen.
+
+## v0.3 Stabilitätsfunktionen
+
+- Scan- und Apply-Tasks können über das Dashboard abgebrochen werden.
+- Apply und Lücken-Verifikation zeigen Fortschritt mit geschätzter Restzeit.
+- Hash-Verifikation läuft gezielt nur für Backup-Lücken, nicht für den gesamten Bestand.
+- Der letzte fehlerfreie Backup-Lauf wird lokal gespeichert und im Dashboard angezeigt.
+- Fehler pro Datei werden im Task-Log und im Task-Ergebnis sichtbar.
 
 ## API
 
@@ -53,8 +61,10 @@ VidSync löscht im ersten Wurf nie automatisch Dateien. `allow_delete: false` is
 - `GET /browse`
 - `POST /scan` mit `{ "drive": "intern" | "portabel" | "both", "with_hash": false }`
 - `GET /scan/{task_id}`
+- `POST /tasks/{task_id}/cancel`
 - `GET /report`
 - `GET /report/summary`
+- `POST /verify-gaps`
 - `GET /export/report.csv`
 - `GET /export/report.json`
 - `POST /plan`

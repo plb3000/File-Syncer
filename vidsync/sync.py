@@ -13,6 +13,7 @@ from .hashing import sha256_file
 
 
 ProgressCallback = Callable[[dict[str, object]], None]
+CancelCallback = Callable[[], bool]
 
 
 class SyncError(RuntimeError):
@@ -79,6 +80,7 @@ def apply_actions(
     actions: Iterable[CopyAction | dict[str, object]],
     drive_roots: dict[str, Path],
     *,
+    should_cancel: CancelCallback | None = None,
     progress: ProgressCallback | None = None,
 ) -> list[ActionResult]:
     action_list = [_coerce_action(action) for action in actions]
@@ -86,8 +88,22 @@ def apply_actions(
 
     results: list[ActionResult] = []
     total = len(action_list)
+    started = time.time()
     for index, action in enumerate(action_list, start=1):
-        _emit(progress, index=index, total=total, action_id=action.id, status="running")
+        if should_cancel and should_cancel():
+            _emit(progress, index=index, total=total, status="cancelled", message="Abgebrochen")
+            break
+        elapsed = max(time.time() - started, 0.001)
+        eta = _estimate_eta(index - 1, total, elapsed)
+        _emit(
+            progress,
+            index=index,
+            total=total,
+            action_id=action.id,
+            status="running",
+            elapsed_seconds=elapsed,
+            eta_seconds=eta,
+        )
         try:
             result = copy_atomic(action, drive_roots)
         except Exception as exc:  # noqa: BLE001 - surfaced in the task log
@@ -106,6 +122,8 @@ def apply_actions(
             action_id=action.id,
             status=result.status,
             message=result.message,
+            elapsed_seconds=max(time.time() - started, 0.001),
+            eta_seconds=_estimate_eta(index, total, max(time.time() - started, 0.001)),
         )
     return results
 
@@ -229,3 +247,12 @@ def _verify_copy(path: Path, action: CopyAction) -> None:
 def _emit(progress: ProgressCallback | None, **payload: object) -> None:
     if progress:
         progress(payload)
+
+
+def _estimate_eta(done: int, total: int, elapsed: float) -> float | None:
+    if done <= 0 or total <= 0 or done >= total:
+        return None
+    rate = done / elapsed
+    if rate <= 0:
+        return None
+    return (total - done) / rate

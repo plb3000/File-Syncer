@@ -11,6 +11,7 @@ from .hashing import sha256_file
 
 
 ProgressCallback = Callable[[dict[str, object]], None]
+CancelCallback = Callable[[], bool]
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,7 @@ def scan_drive(
     *,
     with_hash: bool = False,
     exclude_dirs: set[str] | None = None,
+    should_cancel: CancelCallback | None = None,
     progress: ProgressCallback | None = None,
 ) -> ScanResult:
     root_path = Path(root).expanduser().resolve(strict=False)
@@ -53,9 +55,13 @@ def scan_drive(
     _emit(progress, drive=drive, phase="scan", files=0, total_size=0, hashed=0)
 
     for dirpath, dirnames, filenames in os.walk(root_path):
+        if should_cancel and should_cancel():
+            break
         if excluded:
             dirnames[:] = [name for name in dirnames if name.casefold() not in excluded]
         for filename in filenames:
+            if should_cancel and should_cancel():
+                break
             path = Path(dirpath) / filename
             if extensions and path.suffix.lower() not in extensions:
                 continue
@@ -89,6 +95,7 @@ def scan_drive(
                     errors.append(f"{path}: {exc}")
 
             if files == 1 or files % 25 == 0:
+                elapsed = max(time.time() - started_at, 0.001)
                 _emit(
                     progress,
                     drive=drive,
@@ -96,6 +103,8 @@ def scan_drive(
                     files=files,
                     total_size=total_size,
                     hashed=hashed,
+                    elapsed_seconds=elapsed,
+                    files_per_second=files / elapsed,
                     current=relpath,
                 )
 

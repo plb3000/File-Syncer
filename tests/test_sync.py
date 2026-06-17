@@ -123,6 +123,35 @@ class SyncTests(unittest.TestCase):
             with self.assertRaises(SyncError):
                 copy_atomic(action, {"intern": intern, "portabel": portabel})
 
+    def test_apply_actions_can_cancel_between_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            intern = base / "intern"
+            portabel = base / "portabel"
+            intern.mkdir()
+            portabel.mkdir()
+            (intern / "one.mp4").write_bytes(b"one")
+            (intern / "two.mp4").write_bytes(b"two")
+            actions = [
+                CopyAction("copy-1", "copy", "intern", "one.mp4", "portabel", "one.mp4", 3),
+                CopyAction("copy-2", "copy", "intern", "two.mp4", "portabel", "two.mp4", 3),
+            ]
+            calls = {"count": 0}
+
+            def should_cancel() -> bool:
+                calls["count"] += 1
+                return calls["count"] > 1
+
+            results = apply_actions(
+                actions,
+                {"intern": intern, "portabel": portabel},
+                should_cancel=should_cancel,
+            )
+
+            self.assertEqual(len(results), 1)
+            self.assertTrue((portabel / "one.mp4").exists())
+            self.assertFalse((portabel / "two.mp4").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

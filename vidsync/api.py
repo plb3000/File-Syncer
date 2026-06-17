@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query
@@ -17,8 +17,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .catalog import Catalog
+from . import __version__
 from .compare import build_report
 from .config import DRIVE_NAMES, AppConfig, load_config, save_config_values
+from .hashing import sha256_file
 from .scanner import scan_drive
 from .sync import CopyAction, apply_actions, build_merge_plan
 
@@ -40,6 +42,10 @@ class ApplyRequest(BaseModel):
     actions: list[dict[str, Any]] | None = None
 
 
+class VerifyGapsRequest(BaseModel):
+    limit: int | None = Field(default=None, ge=1, le=100000)
+
+
 class SettingsRequest(BaseModel):
     intern_root: str | None = None
     portabel_root: str | None = None
@@ -57,6 +63,7 @@ class TaskState:
     log: list[str] = field(default_factory=list)
     result: dict[str, object] | None = None
     error: str | None = None
+    cancel_requested: bool = False
     started_at: float | None = None
     finished_at: float | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -71,6 +78,13 @@ class TaskState:
             self.log.append(line)
             self.log = self.log[-200:]
 
+    def cancel(self) -> None:
+        self.update(cancel_requested=True, message="Abbruch angefordert")
+
+    def is_cancelled(self) -> bool:
+        with self._lock:
+            return self.cancel_requested
+
     def to_dict(self) -> dict[str, object]:
         with self._lock:
             return {
@@ -82,6 +96,7 @@ class TaskState:
                 "log": list(self.log),
                 "result": self.result,
                 "error": self.error,
+                "cancel_requested": self.cancel_requested,
                 "started_at": self.started_at,
                 "finished_at": self.finished_at,
             }
@@ -123,6 +138,14 @@ class TaskManager:
                 finished_at=time.time(),
             )
             return
+        if task.is_cancelled():
+            task.update(
+                status="cancelled",
+                result=result,
+                message="Abgebrochen",
+                finished_at=time.time(),
+            )
+            return
         task.update(
             status="finished",
             result=result,
@@ -139,7 +162,7 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
     plans: dict[str, list[CopyAction]] = {}
     plans_lock = threading.Lock()
 
-    app = FastAPI(title="VidSync", version="0.1.0")
+    app = FastAPI(title="VidSync", version=__version__)
     app.state.config = cfg
     app.state.config_holder = config_holder
     app.state.catalog = catalog
@@ -170,6 +193,7 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             },
             "database": str(cfg.database_path),
             "running_tasks": tasks.running(),
+            "last_backup": _load_state(cfg).get("last_backup"),
             "warnings": _root_warnings(cfg),
             "options": {
                 "use_mtime_in_match": cfg.options.use_mtime_in_match,
@@ -231,6 +255,9 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
         def worker(task: TaskState) -> dict[str, object]:
             results = []
             for drive in selected:
+                if task.is_cancelled():
+                    break
+                previous_count = int(catalog.drive_stats().get(drive, {}).get("file_count", 0) or 0)
                 task.update(message=f"Scanne {drive}")
                 task.add_log(f"Scan startet: {drive}")
 
@@ -238,8 +265,20 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
                     phase = payload.get("phase", "scan")
                     files = payload.get("files", 0)
                     current = payload.get("current", "")
+                    elapsed = float(payload.get("elapsed_seconds") or 0)
+                    estimated_total = max(previous_count, int(files or 0))
+                    eta = (
+                        _estimate_eta(int(files), estimated_total, elapsed)
+                        if estimated_total and elapsed
+                        else None
+                    )
                     task.update(
-                        progress={**payload, "drive": drive},
+                        progress={
+                            **payload,
+                            "drive": drive,
+                            "estimated_total": estimated_total or None,
+                            "eta_seconds": eta,
+                        },
                         message=f"{drive}: {phase} ({files} Dateien)",
                     )
                     if current:
@@ -252,6 +291,7 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
                     catalog,
                     with_hash=request.with_hash,
                     exclude_dirs=cfg.exclude_dirs,
+                    should_cancel=task.is_cancelled,
                     progress=on_progress,
                 )
                 results.append(result.to_dict())
@@ -268,6 +308,15 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
     @app.get("/tasks/{task_id}")
     def task_status(task_id: str) -> dict[str, object]:
         return _task_or_404(tasks, task_id).to_dict()
+
+    @app.post("/tasks/{task_id}/cancel")
+    def cancel_task(task_id: str) -> dict[str, object]:
+        task = _task_or_404(tasks, task_id)
+        if task.to_dict()["status"] not in {"queued", "running"}:
+            return task.to_dict()
+        task.cancel()
+        task.add_log("Abbruch angefordert")
+        return task.to_dict()
 
     @app.get("/report")
     def report(
@@ -290,7 +339,75 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             "summary": sync_report.summary,
             "drives": sync_report.drives,
             "copy": _copy_summary(sync_report.to_dict()["items"]),
+            "last_backup": _load_state(cfg).get("last_backup"),
         }
+
+    @app.post("/verify-gaps")
+    def verify_gaps(request: VerifyGapsRequest) -> dict[str, object]:
+        cfg = config_holder["cfg"]
+
+        def worker(task: TaskState) -> dict[str, object]:
+            sync_report = _current_report(catalog, cfg)
+            actions = build_merge_plan(sync_report, include_categories=["only_intern"])
+            if request.limit is not None:
+                actions = actions[: request.limit]
+            total = len(actions)
+            started = time.time()
+            verified = 0
+            errors: list[dict[str, object]] = []
+            task.add_log(f"Verifiziere Backup-Lücken: {total} Dateien")
+
+            for index, action in enumerate(actions, start=1):
+                if task.is_cancelled():
+                    break
+                source_path = cfg.drive_root(action.source_drive).joinpath(
+                    *PurePosixPath(action.source_relpath).parts
+                )
+                elapsed = max(time.time() - started, 0.001)
+                task.update(
+                    progress={
+                        "index": index,
+                        "total": total,
+                        "phase": "verify_gaps",
+                        "current": action.source_relpath,
+                        "elapsed_seconds": elapsed,
+                        "eta_seconds": _estimate_eta(index - 1, total, elapsed),
+                    },
+                    message=f"Verifiziere {index}/{total}",
+                )
+                try:
+                    stat = source_path.stat()
+                    digest = sha256_file(source_path)
+                    if catalog.update_hash(
+                        action.source_drive,
+                        action.source_relpath,
+                        stat.st_size,
+                        stat.st_mtime,
+                        digest,
+                    ):
+                        verified += 1
+                    else:
+                        errors.append(
+                            {
+                                "path": action.source_relpath,
+                                "error": "Datei hat sich seit dem Scan geändert.",
+                            }
+                        )
+                except OSError as exc:
+                    errors.append({"path": action.source_relpath, "error": str(exc)})
+                    task.add_log(f"Fehler: {action.source_relpath}: {exc}")
+
+            elapsed = max(time.time() - started, 0.001)
+            return {
+                "verified": verified,
+                "total": total,
+                "errors": errors,
+                "elapsed_seconds": elapsed,
+                "cancelled": task.is_cancelled(),
+            }
+
+        task = tasks.start("verify_gaps", worker)
+        return {"task_id": task.id, "status_url": f"/tasks/{task.id}"}
 
     @app.get("/export/report.csv")
     def export_report_csv(
@@ -407,14 +524,23 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
                 if message:
                     task.add_log(str(message))
 
-            results = apply_actions(actions, cfg.drive_roots(), progress=on_progress)
-            return {
+            results = apply_actions(
+                actions,
+                cfg.drive_roots(),
+                should_cancel=task.is_cancelled,
+                progress=on_progress,
+            )
+            summary = {
                 "results": [result.to_dict() for result in results],
                 "copied": sum(1 for result in results if result.status == "copied"),
                 "skipped": sum(1 for result in results if result.status == "skipped"),
                 "errors": sum(1 for result in results if result.status == "error"),
                 "bytes": sum(result.bytes for result in results),
+                "cancelled": task.is_cancelled(),
             }
+            if summary["errors"] == 0 and not summary["cancelled"]:
+                _save_last_backup(cfg, summary)
+            return summary
 
         task = tasks.start("apply", worker)
         return {"task_id": task.id, "status_url": f"/apply/{task.id}"}
@@ -432,6 +558,52 @@ def _current_report(catalog: Catalog, cfg: AppConfig):
         catalog.list_files("portabel"),
         use_mtime_in_match=cfg.options.use_mtime_in_match,
     )
+
+
+def _state_path(cfg: AppConfig) -> Path:
+    return cfg.database_path.with_suffix(".state.json")
+
+
+def _load_state(cfg: AppConfig) -> dict[str, object]:
+    path = _state_path(cfg)
+    if not path.exists():
+        return {}
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_state(cfg: AppConfig, data: dict[str, object]) -> None:
+    path = _state_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_suffix(f"{path.suffix}.{uuid.uuid4().hex}.tmp")
+    with temp_path.open("w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.replace(temp_path, path)
+
+
+def _save_last_backup(cfg: AppConfig, summary: dict[str, object]) -> None:
+    state = _load_state(cfg)
+    state["last_backup"] = {
+        "finished_at": time.time(),
+        "copied": summary.get("copied", 0),
+        "skipped": summary.get("skipped", 0),
+        "errors": summary.get("errors", 0),
+        "bytes": summary.get("bytes", 0),
+    }
+    _save_state(cfg, state)
+
+
+def _estimate_eta(done: int, total: int, elapsed: float) -> float | None:
+    if done <= 0 or total <= 0 or done >= total or elapsed <= 0:
+        return None
+    rate = done / elapsed
+    if rate <= 0:
+        return None
+    return (total - done) / rate
 
 
 def _settings_payload(cfg: AppConfig) -> dict[str, object]:

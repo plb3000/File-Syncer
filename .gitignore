@@ -6,6 +6,8 @@ __pycache__/
 config.yaml
 vidsync.sqlite3
 vidsync.sqlite3-*
+vidsync.state.json
+*.state.json
 
 .env
 .DS_Store
